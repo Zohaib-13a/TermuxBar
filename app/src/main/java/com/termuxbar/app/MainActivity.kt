@@ -34,24 +34,29 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -75,8 +80,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.termuxbar.app.shizuku.ShizukuBridge
 import com.termuxbar.app.shizuku.ShizukuStatus
-import com.termuxbar.app.voice.EnglishVoiceEngine
-import com.termuxbar.app.voice.VoiceEngineState
 
 private val BgDark = Color(0xFF0A0C10)
 private val CardDark = Color(0xFF131720)
@@ -95,7 +98,6 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         BarPrefs.ensureLoaded(this)
         ShizukuBridge.init()
-        EnglishVoiceEngine.refreshState(this)
 
         val requestMicNow = intent?.getBooleanExtra(EXTRA_REQUEST_MIC, false) == true
 
@@ -124,7 +126,6 @@ private fun TermuxBarHomeScreen(autoRequestMic: Boolean = false) {
     val context = LocalContext.current
     val settings by BarPrefs.settings.collectAsState()
     val shizukuStatus by ShizukuBridge.status.collectAsState()
-    val voiceState by EnglishVoiceEngine.state.collectAsState()
     val isRunning by FloatingBarService.isRunning.collectAsState()
 
     var hasOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
@@ -134,6 +135,8 @@ private fun TermuxBarHomeScreen(autoRequestMic: Boolean = false) {
                 PackageManager.PERMISSION_GRANTED
         )
     }
+    var showLangDialog by remember { mutableStateOf(false) }
+    var showWhisperKeyDialog by remember { mutableStateOf(false) }
 
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -165,7 +168,6 @@ private fun TermuxBarHomeScreen(autoRequestMic: Boolean = false) {
                     PackageManager.PERMISSION_GRANTED
                 ShizukuBridge.refreshStatus()
                 ShizukuBridge.ensureBound()
-                EnglishVoiceEngine.refreshState(context)
             }
         }
         activity?.lifecycle?.addObserver(obs)
@@ -208,7 +210,7 @@ private fun TermuxBarHomeScreen(autoRequestMic: Boolean = false) {
             Column {
                 Text("TermuxBar", color = TextMain, fontSize = 23.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "SwiftKey rich typing, offline English voice & Extra Keys",
+                    "Clean typing window + accurate online voice",
                     color = TextSub,
                     fontSize = 13.sp
                 )
@@ -265,7 +267,7 @@ private fun TermuxBarHomeScreen(autoRequestMic: Boolean = false) {
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (isRunning) "Stop Floating Bar" else "Start Floating Bar & Open Termux",
+                    text = if (isRunning) "Stop Typing Bar" else "Start Typing Bar & Open Termux",
                     color = if (isRunning) AccentRed else Color(0xFF041B09),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
@@ -302,97 +304,34 @@ private fun TermuxBarHomeScreen(autoRequestMic: Boolean = false) {
             }
         }
 
-        // Built-In Offline English Voice Recognizer
-        Text("Built-In Offline English Voice (en-US)", color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        // Online Accurate Voice Recognition Section
+        Text("Online Accurate Voice Recognition", color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
 
-        SetupCardRow(
-            icon = Icons.Rounded.Mic,
-            title = "Microphone permission",
-            subtitle = if (hasMic) "Granted — ready for live English dictation" else "Tap to allow microphone access",
-            ok = hasMic,
-            onClick = { permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) }
+        ActionCardRow(
+            icon = Icons.Rounded.Language,
+            title = "Voice language",
+            subtitle = "${settings.voiceLanguage.label} • Online neural recognition active",
+            onClick = { showLangDialog = true }
         )
 
-        val voiceReady = voiceState is VoiceEngineState.Ready || voiceState is VoiceEngineState.Listening
-        val voiceSubtitle = when (val s = voiceState) {
-            is VoiceEngineState.NotDownloaded -> "Tap to download offline English model (~40 MB, works without Google)"
-            is VoiceEngineState.Downloading -> "Downloading English voice model... ${s.percent}%"
-            is VoiceEngineState.Extracting -> "Extracting offline English model..."
-            is VoiceEngineState.LoadingModel -> "Loading English recognizer..."
-            is VoiceEngineState.Ready -> "Installed & ready — 100% offline live English dictation"
-            is VoiceEngineState.Listening -> "Listening in English right now..."
-            is VoiceEngineState.Error -> "Error: ${s.message} • Tap to retry"
-        }
+        ActionCardRow(
+            icon = Icons.Rounded.AutoAwesome,
+            title = "Online Engine",
+            subtitle = if (settings.groqApiKey.isNotBlank()) {
+                "Whisper Cloud Turbo active (inline zero-popup) • Tap to edit"
+            } else {
+                "Google Online Voice (default, no key) • Tap to optionally add Groq/OpenAI Whisper key"
+            },
+            onClick = { showWhisperKeyDialog = true }
+        )
 
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable {
-                    if (!voiceReady && voiceState !is VoiceEngineState.Downloading && voiceState !is VoiceEngineState.Extracting) {
-                        EnglishVoiceEngine.ensureModelDownloaded(context)
-                    } else if (voiceReady) {
-                        Toast.makeText(context, "Offline English voice model is installed and ready!", Toast.LENGTH_SHORT).show()
-                    }
-                },
-            shape = RoundedCornerShape(16.dp),
-            color = CardDark,
-            border = BorderStroke(
-                1.dp,
-                if (voiceReady) AccentGreen.copy(alpha = 0.45f) else AccentCyan.copy(alpha = 0.55f)
-            )
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background((if (voiceReady) AccentGreen else AccentCyan).copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (voiceReady) Icons.Rounded.Mic else Icons.Rounded.CloudDownload,
-                            contentDescription = null,
-                            tint = if (voiceReady) AccentGreen else AccentCyan,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("English Voice Engine (Vosk)", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Text(voiceSubtitle, color = TextSub, fontSize = 12.sp)
-                    }
-                    if (voiceReady) {
-                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = AccentGreen, modifier = Modifier.size(22.dp))
-                    }
-                }
-                if (voiceState is VoiceEngineState.Downloading) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    LinearProgressIndicator(
-                        progress = { ((voiceState as VoiceEngineState.Downloading).percent / 100f).coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = AccentCyan,
-                        trackColor = Color(0xFF1E2634)
-                    )
-                } else if (voiceState is VoiceEngineState.Extracting || voiceState is VoiceEngineState.LoadingModel) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = AccentCyan,
-                        trackColor = Color(0xFF1E2634)
-                    )
-                }
-            }
-        }
+        ToggleCardRow(
+            icon = Icons.Rounded.Send,
+            title = "Auto-send after voice",
+            subtitle = "Automatically send recognized speech straight into Termux",
+            checked = settings.autoSendAfterVoice,
+            onCheckedChange = { BarPrefs.setAutoSendAfterVoice(context, it) }
+        )
 
         // Permissions & Bridge
         Text("Permissions & Bridge", color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -400,7 +339,7 @@ private fun TermuxBarHomeScreen(autoRequestMic: Boolean = false) {
         SetupCardRow(
             icon = Icons.Rounded.Layers,
             title = "Display over other apps",
-            subtitle = if (hasOverlay) "Granted — floating bar can appear above Termux" else "Tap to allow overlay permission",
+            subtitle = if (hasOverlay) "Granted — typing window can float above Termux" else "Tap to allow overlay permission",
             ok = hasOverlay,
             onClick = {
                 val intent = Intent(
@@ -430,19 +369,16 @@ private fun TermuxBarHomeScreen(autoRequestMic: Boolean = false) {
             }
         )
 
-        // Bar Preferences
-        Text("Input Bar Behavior", color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-
-        ToggleCardRow(
-            icon = Icons.Rounded.Keyboard,
-            title = "Show Termux Extra Keys row",
-            subtitle = "Keep ESC, TAB, ^C, arrows, /, -, | visible right above SwiftKey",
-            checked = settings.showExtraKeys,
-            onCheckedChange = {
-                BarPrefs.setShowExtraKeys(context, it)
-                notifyServiceSettings()
-            }
+        SetupCardRow(
+            icon = Icons.Rounded.Mic,
+            title = "Microphone permission",
+            subtitle = if (hasMic) "Granted — ready for online voice dictation" else "Tap to allow microphone access",
+            ok = hasMic,
+            onClick = { permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) }
         )
+
+        // Typing Window Behavior
+        Text("Typing Window Behavior", color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
 
         ToggleCardRow(
             icon = Icons.Rounded.Terminal,
@@ -457,14 +393,133 @@ private fun TermuxBarHomeScreen(autoRequestMic: Boolean = false) {
 
         ToggleCardRow(
             icon = Icons.Rounded.Layers,
-            title = "Keep Bar & SwiftKey open after Send",
-            subtitle = "Stay ready for continuous voice & predictive typing",
+            title = "Keep Typing Window open after Send",
+            subtitle = "Stay ready for continuous SwiftKey typing & voice",
             checked = settings.keepBarOpenAfterSend,
             onCheckedChange = {
                 BarPrefs.setKeepOpen(context, it)
                 notifyServiceSettings()
             }
         )
+    }
+
+    if (showLangDialog) {
+        AlertDialog(
+            onDismissRequest = { showLangDialog = false },
+            containerColor = CardDark,
+            title = { Text("Voice language", color = TextMain) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    VoiceLanguage.entries.forEach { lang ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    BarPrefs.setVoiceLanguage(context, lang)
+                                    showLangDialog = false
+                                }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = settings.voiceLanguage == lang,
+                                onClick = {
+                                    BarPrefs.setVoiceLanguage(context, lang)
+                                    showLangDialog = false
+                                },
+                                colors = RadioButtonDefaults.colors(
+                                    selectedColor = AccentCyan,
+                                    unselectedColor = TextSub
+                                )
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(lang.label, color = TextMain, fontSize = 15.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLangDialog = false }) {
+                    Text("Close", color = AccentCyan)
+                }
+            }
+        )
+    }
+
+    if (showWhisperKeyDialog) {
+        var keyDraft by remember { mutableStateOf(settings.groqApiKey) }
+        AlertDialog(
+            onDismissRequest = { showWhisperKeyDialog = false },
+            containerColor = CardDark,
+            title = { Text("Online Voice Engine", color = TextMain) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Leave empty to use Google Online Voice Recognition (free, zero key). Or paste a Groq (gsk_...) / OpenAI (sk-...) key for zero-popup in-bar Whisper-Large-v3-Turbo.",
+                        color = TextSub,
+                        fontSize = 13.sp
+                    )
+                    OutlinedTextField(
+                        value = keyDraft,
+                        onValueChange = { keyDraft = it },
+                        placeholder = { Text("Optional: gsk_... or sk-...", color = TextSub, fontSize = 13.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        BarPrefs.setGroqApiKey(context, keyDraft)
+                        showWhisperKeyDialog = false
+                        Toast.makeText(
+                            context,
+                            if (keyDraft.isBlank()) "Using Google Online Voice" else "Whisper Cloud Turbo enabled",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                ) {
+                    Text("Save", color = AccentCyan)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWhisperKeyDialog = false }) {
+                    Text("Cancel", color = TextSub)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ActionCardRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        color = CardDark,
+        border = BorderStroke(1.dp, CardBorder)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(21.dp))
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(subtitle, color = TextSub, fontSize = 12.sp)
+            }
+        }
     }
 }
 

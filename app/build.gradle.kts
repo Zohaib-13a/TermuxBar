@@ -12,8 +12,8 @@ android {
         applicationId = "com.termuxbar.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0-TermuxBar"
+        versionCode = 3
+        versionName = "3.0-TermuxBar"
     }
 
     buildTypes {
@@ -56,6 +56,4 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
-    implementation("com.alphacephei:vosk-android:0.3.47@aar")
-    implementation("net.java.dev.jna:jna:5.13.0@aar")
 }

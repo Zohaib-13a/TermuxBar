@@ -27,15 +27,14 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.termuxbar.app.shizuku.ShizukuBridge
-import com.termuxbar.app.voice.EnglishVoiceEngine
-import com.termuxbar.app.voice.VoiceEngineState
+import com.termuxbar.app.voice.CloudVoiceState
+import com.termuxbar.app.voice.CloudWhisperRecorder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -59,24 +58,21 @@ class FloatingBarService : Service() {
     private var dockParams: WindowManager.LayoutParams? = null
     private var inputField: EditText? = null
     private var micButton: TextView? = null
-    private var extraKeysScroll: HorizontalScrollView? = null
     private var enterToggleChip: TextView? = null
 
     private var isExpanded = false
     private var isSending = false
-    private var voiceCommittedPrefix = ""
 
     override fun onCreate() {
         super.onCreate()
         wm = getSystemService(WindowManager::class.java)
         BarPrefs.ensureLoaded(this)
         ShizukuBridge.init()
-        EnglishVoiceEngine.refreshState(this)
         startAsForeground()
         _isRunning.value = true
 
         serviceScope.launch {
-            EnglishVoiceEngine.state.collect { st ->
+            CloudWhisperRecorder.state.collect { st ->
                 updateMicUi(st)
             }
         }
@@ -99,18 +95,16 @@ class FloatingBarService : Service() {
             }
             ACTION_START_EXPANDED -> showExpandedDock()
             ACTION_REFRESH_SETTINGS -> syncDockSettings()
+            ACTION_REFOCUS -> {
+                if (isExpanded && dockView != null) {
+                    focusInputWithKeyboard()
+                }
+            }
             ACTION_APPEND_VOICE -> {
                 val spoken = intent.getStringExtra(EXTRA_TEXT).orEmpty().trim()
                 if (spoken.isNotEmpty()) {
                     if (!isExpanded) showExpandedDock()
-                    val field = inputField
-                    if (field != null) {
-                        val existing = field.text?.toString().orEmpty()
-                        val joined = if (existing.isBlank()) spoken else "$existing $spoken"
-                        field.setText(joined)
-                        field.setSelection(joined.length)
-                        focusInputWithKeyboard()
-                    }
+                    appendRecognizedText(spoken)
                 }
             }
             else -> {
@@ -123,7 +117,7 @@ class FloatingBarService : Service() {
     }
 
     override fun onDestroy() {
-        EnglishVoiceEngine.stopListening(this)
+        CloudWhisperRecorder.cancel()
         removeDockView()
         removeBubbleView()
         _isRunning.value = false
@@ -147,7 +141,7 @@ class FloatingBarService : Service() {
                         "TermuxBar Overlay",
                         NotificationManager.IMPORTANCE_LOW
                     ).apply {
-                        description = "Keeps the floating rich keyboard bar & English voice recognizer ready above Termux"
+                        description = "Keeps the floating SwiftKey typing window ready above Termux"
                     }
                 )
             }
@@ -172,7 +166,7 @@ class FloatingBarService : Service() {
         val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_tile_bar)
             .setContentTitle("TermuxBar active")
-            .setContentText("Tap to toggle SwiftKey bar, English voice & extra keys")
+            .setContentText("Tap to toggle floating typing window & online voice")
             .setOngoing(true)
             .setContentIntent(togglePi)
             .addAction(0, "Settings", openAppPi)
@@ -192,7 +186,7 @@ class FloatingBarService : Service() {
     }
 
     private fun showCollapsedBubble() {
-        EnglishVoiceEngine.stopListening(this)
+        CloudWhisperRecorder.cancel()
         hideKeyboard()
         removeDockView()
         isExpanded = false
@@ -264,6 +258,9 @@ class FloatingBarService : Service() {
         }
     }
 
+    /**
+     * Clean, minimal single-row rich typing window only (no Termux extra keys).
+     */
     private fun showExpandedDock() {
         removeBubbleView()
         isExpanded = true
@@ -272,8 +269,9 @@ class FloatingBarService : Service() {
             return
         }
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(10), dp(8), dp(10), dp(8))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#F50D1117"))
@@ -287,91 +285,25 @@ class FloatingBarService : Service() {
             elevation = dp(14).toFloat()
         }
 
-        // Row 1: Termux Extra Keys Strip (always visible alongside SwiftKey!)
-        val scroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(7)
-            }
-        }
-        val keysRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val extraKeys = listOf(
-            ExtraKeySpec("ESC", arrayOf("keyevent", "111")),
-            ExtraKeySpec("TAB", arrayOf("keyevent", "61")),
-            ExtraKeySpec("^C", arrayOf("keycombination", "113", "31")),
-            ExtraKeySpec("^D", arrayOf("keycombination", "113", "32")),
-            ExtraKeySpec("^L", arrayOf("keycombination", "113", "40")),
-            ExtraKeySpec("↑", arrayOf("keyevent", "19")),
-            ExtraKeySpec("↓", arrayOf("keyevent", "20")),
-            ExtraKeySpec("←", arrayOf("keyevent", "21")),
-            ExtraKeySpec("→", arrayOf("keyevent", "22")),
-            ExtraKeySpec("/", arrayOf("keyevent", "76")),
-            ExtraKeySpec("-", arrayOf("keyevent", "69")),
-            ExtraKeySpec("|", arrayOf("keycombination", "59", "73")),
-            ExtraKeySpec("HOME", arrayOf("keyevent", "122")),
-            ExtraKeySpec("END", arrayOf("keyevent", "123")),
-            ExtraKeySpec("PASTE", arrayOf("keycombination", "113", "57", "50"))
-        )
-
-        extraKeys.forEach { spec ->
-            val btn = TextView(this).apply {
-                text = spec.label
-                setTextColor(Color.parseColor("#E2E8F0"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-                gravity = Gravity.CENTER
-                setPadding(dp(10), dp(6), dp(10), dp(6))
-                background = roundedRect("#17202E", "#2C3B52", 9)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginEnd = dp(6)
-                }
-                setOnClickListener { sendExtraKey(spec.args) }
-            }
-            keysRow.addView(btn)
-        }
-        scroll.addView(keysRow)
-        extraKeysScroll = scroll
-        root.addView(scroll)
-
-        // Row 2: Built-In Offline English Voice Mic + Native Rich EditText
-        val inputRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-
         val micBtn = TextView(this).apply {
             text = "🎙"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             background = roundedRect("#17202E", "#2C3B52", 12)
-            layoutParams = LinearLayout.LayoutParams(dp(42), dp(40)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(42)).apply {
                 marginEnd = dp(6)
             }
-            setOnClickListener { toggleBuiltInEnglishVoice() }
+            setOnClickListener { handleVoiceButtonTap() }
         }
         micButton = micBtn
 
         val editText = EditText(this).apply {
-            hint = "Type or tap 🎙 (English)..."
+            hint = "Type or speak..."
             setHintTextColor(Color.parseColor("#7D8DA6"))
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            maxLines = 3
+            maxLines = 4
             isFocusable = true
             isFocusableInTouchMode = true
             inputType = InputType.TYPE_CLASS_TEXT or
@@ -379,7 +311,7 @@ class FloatingBarService : Service() {
                 InputType.TYPE_TEXT_FLAG_AUTO_CORRECT or
                 InputType.TYPE_TEXT_FLAG_MULTI_LINE
             imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(12), dp(9), dp(12), dp(9))
             background = roundedRect("#141B26", "#38BDF8", 14)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(6)
@@ -398,7 +330,7 @@ class FloatingBarService : Service() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(40)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(42)).apply {
                 marginEnd = dp(6)
             }
             setOnClickListener {
@@ -422,7 +354,7 @@ class FloatingBarService : Service() {
             gravity = Gravity.CENTER
             setPadding(dp(12), 0, dp(12), 0)
             background = roundedRect("#22C55E", "#4ADE80", 12)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(42)).apply {
                 marginEnd = dp(6)
             }
             setOnClickListener { sendCurrentInput() }
@@ -435,7 +367,7 @@ class FloatingBarService : Service() {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             background = roundedRect("#17202E", "#2C3B52", 12)
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(40))
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(42))
             setOnClickListener { showCollapsedBubble() }
         }
 
@@ -444,7 +376,6 @@ class FloatingBarService : Service() {
         inputRow.addView(enterChip)
         inputRow.addView(sendBtn)
         inputRow.addView(hideBtn)
-        root.addView(inputRow)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -460,103 +391,102 @@ class FloatingBarService : Service() {
         }
 
         runCatching {
-            wm.addView(root, params)
-            dockView = root
+            wm.addView(inputRow, params)
+            dockView = inputRow
             dockParams = params
             syncDockSettings()
-            updateMicUi(EnglishVoiceEngine.state.value)
+            updateMicUi(CloudWhisperRecorder.state.value)
             focusInputWithKeyboard()
         }
     }
 
-    private fun toggleBuiltInEnglishVoice() {
-        if (!hasMicPermission()) {
-            Toast.makeText(this, "Grant Microphone permission in TermuxBar first", Toast.LENGTH_SHORT).show()
-            val openApp = Intent(this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                putExtra(MainActivity.EXTRA_REQUEST_MIC, true)
+    private fun handleVoiceButtonTap() {
+        val cfg = BarPrefs.settings.value
+        val apiKey = cfg.groqApiKey
+
+        // Mode A: Optional Groq/OpenAI Whisper Turbo (in-bar live recording, zero popup)
+        if (apiKey.isNotBlank()) {
+            if (!hasMicPermission()) {
+                Toast.makeText(this, "Grant Microphone permission in TermuxBar first", Toast.LENGTH_SHORT).show()
+                val openApp = Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    putExtra(MainActivity.EXTRA_REQUEST_MIC, true)
+                }
+                runCatching { startActivity(openApp) }
+                return
             }
-            runCatching { startActivity(openApp) }
+            runCatching { startAsForeground() }
+            when (CloudWhisperRecorder.state.value) {
+                is CloudVoiceState.Idle -> {
+                    CloudWhisperRecorder.startRecording { err ->
+                        Toast.makeText(this, err, Toast.LENGTH_SHORT).show()
+                    }
+                }
+                is CloudVoiceState.Recording -> {
+                    CloudWhisperRecorder.stopAndTranscribe(
+                        apiKey = apiKey,
+                        languageTag = cfg.voiceLanguage.tag,
+                        onResult = { spoken -> appendRecognizedText(spoken) },
+                        onError = { err -> Toast.makeText(this, err, Toast.LENGTH_SHORT).show() }
+                    )
+                }
+                is CloudVoiceState.Transcribing -> Unit
+            }
             return
         }
 
-        // Refresh foreground service type to include MICROPHONE now that permission is granted
-        runCatching { startAsForeground() }
-
-        val cur = EnglishVoiceEngine.state.value
-        if (cur is VoiceEngineState.Listening) {
-            EnglishVoiceEngine.stopListening(this)
-            return
+        // Mode B (Default, Zero API key): Google Online Neural Voice Recognition
+        setDockFocusable(false)
+        val voice = Intent(this, VoiceProxyActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-
-        val field = inputField ?: return
-        voiceCommittedPrefix = field.text?.toString()?.trimEnd().orEmpty()
-
-        EnglishVoiceEngine.startListening(
-            context = this,
-            onPartial = { partial ->
-                val f = inputField ?: return@startListening
-                val combined = if (voiceCommittedPrefix.isEmpty()) partial else "$voiceCommittedPrefix $partial"
-                f.setText(combined)
-                f.setSelection(combined.length)
-            },
-            onFinalSegment = { finalSeg ->
-                val f = inputField ?: return@startListening
-                voiceCommittedPrefix = if (voiceCommittedPrefix.isEmpty()) finalSeg else "$voiceCommittedPrefix $finalSeg"
-                f.setText(voiceCommittedPrefix)
-                f.setSelection(voiceCommittedPrefix.length)
-            },
-            onError = { err ->
-                Toast.makeText(this, err, Toast.LENGTH_SHORT).show()
-            }
-        )
+        runCatching { startActivity(voice) }
     }
 
-    private fun updateMicUi(state: VoiceEngineState) {
+    private fun appendRecognizedText(spoken: String) {
+        val field = inputField ?: return
+        val existing = field.text?.toString().orEmpty().trimEnd()
+        val joined = if (existing.isBlank()) spoken else "$existing $spoken"
+        field.setText(joined)
+        field.setSelection(joined.length)
+
+        if (BarPrefs.settings.value.autoSendAfterVoice) {
+            sendCurrentInput()
+        } else {
+            focusInputWithKeyboard()
+        }
+    }
+
+    private fun updateMicUi(state: CloudVoiceState) {
         val btn = micButton ?: return
         val field = inputField
         when (state) {
-            is VoiceEngineState.Listening -> {
+            is CloudVoiceState.Recording -> {
                 btn.text = "⏹"
                 btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 btn.setTextColor(Color.WHITE)
                 btn.background = roundedRect("#DC2626", "#F87171", 12)
-                field?.hint = "Listening (English)..."
+                field?.hint = "Recording (tap ⏹ to transcribe)..."
             }
-            is VoiceEngineState.Downloading -> {
-                btn.text = "${state.percent}%"
-                btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                btn.setTextColor(Color.parseColor("#38BDF8"))
-                btn.background = roundedRect("#122B3E", "#38BDF8", 12)
-                field?.hint = "Downloading EN voice (${state.percent}%)..."
-            }
-            is VoiceEngineState.Extracting, is VoiceEngineState.LoadingModel -> {
+            is CloudVoiceState.Transcribing -> {
                 btn.text = "..."
                 btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 btn.setTextColor(Color.parseColor("#38BDF8"))
                 btn.background = roundedRect("#122B3E", "#38BDF8", 12)
-                field?.hint = "Loading English voice..."
+                field?.hint = "Transcribing online..."
             }
-            is VoiceEngineState.Error -> {
-                btn.text = "🎙"
-                btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                btn.setTextColor(Color.WHITE)
-                btn.background = roundedRect("#17202E", "#EF4444", 12)
-                field?.hint = "Type or tap 🎙 (English)..."
-            }
-            else -> {
+            is CloudVoiceState.Idle -> {
                 btn.text = "🎙"
                 btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
                 btn.setTextColor(Color.WHITE)
                 btn.background = roundedRect("#17202E", "#2C3B52", 12)
-                field?.hint = "Type or tap 🎙 (English)..."
+                field?.hint = "Type or speak..."
             }
         }
     }
 
     private fun syncDockSettings() {
         val cfg = BarPrefs.settings.value
-        extraKeysScroll?.visibility = if (cfg.showExtraKeys) View.VISIBLE else View.GONE
         enterToggleChip?.apply {
             if (cfg.autoEnterOnSend) {
                 setTextColor(Color.parseColor("#38BDF8"))
@@ -599,13 +529,22 @@ class FloatingBarService : Service() {
 
     private fun sendCurrentInput() {
         if (isSending) return
-        if (EnglishVoiceEngine.state.value is VoiceEngineState.Listening) {
-            EnglishVoiceEngine.stopListening(this)
-        }
         val field = inputField ?: return
         val text = field.text?.toString().orEmpty()
         if (text.isEmpty()) {
-            sendExtraKey(arrayOf("keyevent", "66"))
+            // Empty box + Send => send Enter directly to Termux
+            isSending = true
+            serviceScope.launch {
+                try {
+                    setDockFocusable(false)
+                    delay(65L)
+                    ShizukuBridge.runInput("keyevent", "66")
+                    delay(45L)
+                    if (isExpanded && dockView != null) focusInputWithKeyboard()
+                } finally {
+                    isSending = false
+                }
+            }
             return
         }
 
@@ -616,7 +555,6 @@ class FloatingBarService : Service() {
         val cm = getSystemService(ClipboardManager::class.java)
         cm?.setPrimaryClip(ClipData.newPlainText("TermuxBar", text))
         field.setText("")
-        voiceCommittedPrefix = ""
 
         serviceScope.launch {
             try {
@@ -642,31 +580,6 @@ class FloatingBarService : Service() {
         }
     }
 
-    private fun sendExtraKey(args: Array<String>) {
-        if (isSending) return
-        isSending = true
-        serviceScope.launch {
-            try {
-                setDockFocusable(false)
-                delay(60L)
-                val ok = ShizukuBridge.runInput(*args)
-                if (!ok) {
-                    Toast.makeText(
-                        this@FloatingBarService,
-                        "Authorize Shizuku in TermuxBar to send extra keys",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-                delay(45L)
-                if (isExpanded && dockView != null) {
-                    focusInputWithKeyboard()
-                }
-            } finally {
-                isSending = false
-            }
-        }
-    }
-
     private fun removeBubbleView() {
         bubbleView?.let { runCatching { wm.removeView(it) } }
         bubbleView = null
@@ -679,7 +592,6 @@ class FloatingBarService : Service() {
         dockParams = null
         inputField = null
         micButton = null
-        extraKeysScroll = null
         enterToggleChip = null
     }
 
@@ -698,14 +610,13 @@ class FloatingBarService : Service() {
             resources.displayMetrics
         ).toInt()
 
-    private data class ExtraKeySpec(val label: String, val args: Array<String>)
-
     companion object {
         private const val CHANNEL_ID = "termuxbar_overlay_channel"
         private const val NOTIF_ID = 9201
         const val ACTION_START_EXPANDED = "com.termuxbar.app.START_EXPANDED"
         const val ACTION_TOGGLE_EXPANDED = "com.termuxbar.app.TOGGLE_EXPANDED"
         const val ACTION_REFRESH_SETTINGS = "com.termuxbar.app.REFRESH_SETTINGS"
+        const val ACTION_REFOCUS = "com.termuxbar.app.REFOCUS"
         const val ACTION_APPEND_VOICE = "com.termuxbar.app.APPEND_VOICE"
         const val ACTION_STOP = "com.termuxbar.app.STOP"
         const val EXTRA_TEXT = "extra_text"

@@ -10,15 +10,42 @@ class VoiceProxyActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val speech = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak for TermuxBar")
-        }
-        try {
+        BarPrefs.ensureLoaded(this)
+        val langTag = BarPrefs.settings.value.voiceLanguage.tag
+
+        fun buildSpeechIntent(packageName: String? = null): Intent =
+            Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                if (!packageName.isNullOrBlank()) {
+                    setPackage(packageName)
+                }
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                if (langTag.isNotBlank()) {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
+                    putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, langTag)
+                }
+                // Force accurate online cloud recognition
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak in English...")
+            }
+
+        // Prefer Google Online Voice Search when installed, otherwise system default
+        val launched = runCatching {
             @Suppress("DEPRECATION")
-            startActivityForResult(speech, REQ_SPEECH)
-        } catch (_: Throwable) {
-            Toast.makeText(this, "No voice recognizer available", Toast.LENGTH_SHORT).show()
+            startActivityForResult(buildSpeechIntent("com.google.android.googlequicksearchbox"), REQ_SPEECH)
+            true
+        }.getOrDefault(false) || runCatching {
+            @Suppress("DEPRECATION")
+            startActivityForResult(buildSpeechIntent(null), REQ_SPEECH)
+            true
+        }.getOrDefault(false)
+
+        if (!launched) {
+            Toast.makeText(this, "Online voice recognizer unavailable — add a Groq/OpenAI key in TermuxBar", Toast.LENGTH_LONG).show()
             finish()
         }
     }
@@ -34,6 +61,14 @@ class VoiceProxyActivity : Activity() {
                     putExtra(FloatingBarService.EXTRA_TEXT, spoken)
                 }
                 startService(push)
+            }
+        } else {
+            // Re-focus typing window cleanly on cancel
+            runCatching {
+                startService(
+                    Intent(this, FloatingBarService::class.java)
+                        .setAction(FloatingBarService.ACTION_REFOCUS)
+                )
             }
         }
         finish()

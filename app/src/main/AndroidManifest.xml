@@ -12,8 +12,13 @@
     <queries>
         <package android:name="com.termux" />
         <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="com.google.android.googlequicksearchbox" />
+        <package android:name="com.google.android.as" />
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
         </intent>
     </queries>
 
@@ -47,7 +52,7 @@
             android:foregroundServiceType="specialUse|microphone">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Floating rich keyboard input bar, offline English voice recognizer, and extra keys overlay for Termux" />
+                android:value="Floating rich typing window and online voice dictation overlay for Termux" />
         </service>
 
         <service
