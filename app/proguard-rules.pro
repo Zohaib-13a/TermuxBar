@@ -1,0 +1,2 @@
+-keep class com.termuxbar.app.shizuku.** { *; }
+-keep class rikka.shizuku.** { *; }
