@@ -2,6 +2,7 @@ package com.termuxbar.app
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -34,8 +35,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Security
@@ -43,6 +46,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -71,6 +75,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.termuxbar.app.shizuku.ShizukuBridge
 import com.termuxbar.app.shizuku.ShizukuStatus
+import com.termuxbar.app.voice.EnglishVoiceEngine
+import com.termuxbar.app.voice.VoiceEngineState
 
 private val BgDark = Color(0xFF0A0C10)
 private val CardDark = Color(0xFF131720)
@@ -89,6 +95,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         BarPrefs.ensureLoaded(this)
         ShizukuBridge.init()
+        EnglishVoiceEngine.refreshState(this)
+
+        val requestMicNow = intent?.getBooleanExtra(EXTRA_REQUEST_MIC, false) == true
 
         setContent {
             MaterialTheme(
@@ -100,27 +109,50 @@ class MainActivity : ComponentActivity() {
                     onSurface = TextMain
                 )
             ) {
-                TermuxBarHomeScreen()
+                TermuxBarHomeScreen(autoRequestMic = requestMicNow)
             }
         }
+    }
+
+    companion object {
+        const val EXTRA_REQUEST_MIC = "extra_request_mic"
     }
 }
 
 @Composable
-private fun TermuxBarHomeScreen() {
+private fun TermuxBarHomeScreen(autoRequestMic: Boolean = false) {
     val context = LocalContext.current
     val settings by BarPrefs.settings.collectAsState()
     val shizukuStatus by ShizukuBridge.status.collectAsState()
+    val voiceState by EnglishVoiceEngine.state.collectAsState()
     val isRunning by FloatingBarService.isRunning.collectAsState()
+
     var hasOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var hasMic by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
 
-    val notifLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) {}
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+    }
 
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    LaunchedEffect(autoRequestMic) {
+        val toAsk = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (!hasMic || autoRequestMic) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+        if (toAsk.isNotEmpty()) {
+            permLauncher.launch(toAsk.toTypedArray())
         }
     }
 
@@ -129,8 +161,11 @@ private fun TermuxBarHomeScreen() {
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasOverlay = Settings.canDrawOverlays(context)
+                hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
                 ShizukuBridge.refreshStatus()
                 ShizukuBridge.ensureBound()
+                EnglishVoiceEngine.refreshState(context)
             }
         }
         activity?.lifecycle?.addObserver(obs)
@@ -173,7 +208,7 @@ private fun TermuxBarHomeScreen() {
             Column {
                 Text("TermuxBar", color = TextMain, fontSize = 23.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "SwiftKey voice, predictions & top row + Extra Keys",
+                    "SwiftKey rich typing, offline English voice & Extra Keys",
                     color = TextSub,
                     fontSize = 13.sp
                 )
@@ -205,7 +240,6 @@ private fun TermuxBarHomeScreen() {
                             Intent(context, FloatingBarService::class.java)
                                 .setAction(FloatingBarService.ACTION_START_EXPANDED)
                         )
-                        // Jump straight to Termux so user can start typing immediately!
                         context.packageManager.getLaunchIntentForPackage("com.termux")?.let { termuxIntent ->
                             termuxIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             runCatching { context.startActivity(termuxIntent) }
@@ -239,7 +273,6 @@ private fun TermuxBarHomeScreen() {
             }
         }
 
-        // Open Termux Shortcut
         if (isRunning) {
             Surface(
                 modifier = Modifier
@@ -249,8 +282,6 @@ private fun TermuxBarHomeScreen() {
                         if (termuxIntent != null) {
                             termuxIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             runCatching { context.startActivity(termuxIntent) }
-                        } else {
-                            Toast.makeText(context, "Termux not found", Toast.LENGTH_SHORT).show()
                         }
                     },
                 shape = RoundedCornerShape(16.dp),
@@ -271,7 +302,99 @@ private fun TermuxBarHomeScreen() {
             }
         }
 
-        // Setup & Permissions Checklist
+        // Built-In Offline English Voice Recognizer
+        Text("Built-In Offline English Voice (en-US)", color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+
+        SetupCardRow(
+            icon = Icons.Rounded.Mic,
+            title = "Microphone permission",
+            subtitle = if (hasMic) "Granted — ready for live English dictation" else "Tap to allow microphone access",
+            ok = hasMic,
+            onClick = { permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) }
+        )
+
+        val voiceReady = voiceState is VoiceEngineState.Ready || voiceState is VoiceEngineState.Listening
+        val voiceSubtitle = when (val s = voiceState) {
+            is VoiceEngineState.NotDownloaded -> "Tap to download offline English model (~40 MB, works without Google)"
+            is VoiceEngineState.Downloading -> "Downloading English voice model... ${s.percent}%"
+            is VoiceEngineState.Extracting -> "Extracting offline English model..."
+            is VoiceEngineState.LoadingModel -> "Loading English recognizer..."
+            is VoiceEngineState.Ready -> "Installed & ready — 100% offline live English dictation"
+            is VoiceEngineState.Listening -> "Listening in English right now..."
+            is VoiceEngineState.Error -> "Error: ${s.message} • Tap to retry"
+        }
+
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    if (!voiceReady && voiceState !is VoiceEngineState.Downloading && voiceState !is VoiceEngineState.Extracting) {
+                        EnglishVoiceEngine.ensureModelDownloaded(context)
+                    } else if (voiceReady) {
+                        Toast.makeText(context, "Offline English voice model is installed and ready!", Toast.LENGTH_SHORT).show()
+                    }
+                },
+            shape = RoundedCornerShape(16.dp),
+            color = CardDark,
+            border = BorderStroke(
+                1.dp,
+                if (voiceReady) AccentGreen.copy(alpha = 0.45f) else AccentCyan.copy(alpha = 0.55f)
+            )
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background((if (voiceReady) AccentGreen else AccentCyan).copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (voiceReady) Icons.Rounded.Mic else Icons.Rounded.CloudDownload,
+                            contentDescription = null,
+                            tint = if (voiceReady) AccentGreen else AccentCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("English Voice Engine (Vosk)", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(voiceSubtitle, color = TextSub, fontSize = 12.sp)
+                    }
+                    if (voiceReady) {
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = AccentGreen, modifier = Modifier.size(22.dp))
+                    }
+                }
+                if (voiceState is VoiceEngineState.Downloading) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LinearProgressIndicator(
+                        progress = { ((voiceState as VoiceEngineState.Downloading).percent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = AccentCyan,
+                        trackColor = Color(0xFF1E2634)
+                    )
+                } else if (voiceState is VoiceEngineState.Extracting || voiceState is VoiceEngineState.LoadingModel) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = AccentCyan,
+                        trackColor = Color(0xFF1E2634)
+                    )
+                }
+            }
+        }
+
+        // Permissions & Bridge
         Text("Permissions & Bridge", color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
 
         SetupCardRow(
@@ -342,26 +465,6 @@ private fun TermuxBarHomeScreen() {
                 notifyServiceSettings()
             }
         )
-
-        // Tip card
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = CardDark,
-            border = BorderStroke(1.dp, CardBorder)
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Pro Tip", color = AccentCyan, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "• Tap ⌄ on the bar to collapse it into a draggable >_ edge bubble.\n" +
-                        "• Add the 'TermuxBar' Quick Settings tile from your notification shade to toggle the bar anytime.\n" +
-                        "• Both SwiftKey's voice mic AND the bar's 🎙 button work directly.",
-                    color = TextSub,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp
-                )
-            }
-        }
     }
 }
 
