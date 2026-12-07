@@ -363,12 +363,28 @@ class FloatingBarService : Service() {
         val hideBtn = TextView(this).apply {
             text = "⌄"
             setTextColor(Color.parseColor("#CBD5E1"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             background = roundedRect("#17202E", "#2C3B52", 12)
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(42))
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(42)).apply {
+                marginEnd = dp(5)
+            }
             setOnClickListener { showCollapsedBubble() }
+        }
+
+        val closeBtn = TextView(this).apply {
+            text = "✕"
+            setTextColor(Color.parseColor("#F87171"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = roundedRect("#2A1216", "#EF4444", 12)
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(42))
+            setOnClickListener {
+                hideKeyboard()
+                stopSelf()
+            }
         }
 
         inputRow.addView(micBtn)
@@ -376,6 +392,7 @@ class FloatingBarService : Service() {
         inputRow.addView(enterChip)
         inputRow.addView(sendBtn)
         inputRow.addView(hideBtn)
+        inputRow.addView(closeBtn)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
